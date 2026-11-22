@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Role and Permissions Manager</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1>Role and Permissions Manager</h1>
+    <span id="chain-badge" class="badge badge-pending">Audit Chain: Checking</span>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <h2>User Roles and Bulk Assignment</h2>
+      <div class="toolbar">
+        <select id="bulk-role-select">
+          <option value="">Select Role</option>
+          <option value="reviewer">Reviewer</option>
+          <option value="approver">Approver</option>
+          <option value="auditor">Auditor</option>
+        </select>
+        <button id="bulk-apply-btn" type="button">Apply Bulk Role</button>
+        <button id="export-csv-btn" type="button">Export CSV</button>
+        <button id="export-json-btn" type="button">Export JSON</button>
+      </div>
+      <div id="status-banner" class="banner hidden"></div>
+      <table id="users-table">
+        <thead>
+          <tr>
+            <th>Select</th>
+            <th>User ID</th>
+            <th>Username</th>
+            <th>Role</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>Audit Log Viewer</h2>
+      <table id="logs-table">
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Actor</th>
+            <th>Target User</th>
+            <th>Old Role</th>
+            <th>New Role</th>
+            <th>Entry Hash</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

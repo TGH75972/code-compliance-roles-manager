@@ -25,6 +25,10 @@ This project bridges that gap by providing a structured permission model, an int
 - **Filterable Audit View**: Search, sort, and query permission modification records by user, date range, or action type.
 - **Snapshot Exports**: Single-click downloadable reports of role assignments and active permission matrices in CSV and JSON formats.
 - **High Test Coverage**: Unit tests designed to achieve >85% code coverage using Python's `unittest` framework and automated via GitHub Actions CI.
+- SHA-256 hash-chained audit logging and chain verification.
+- Atomic bulk role assignment with rollback.
+- Prototype FOSSology permission adapter.
+- Frontend audit chain badge, bulk role updates, and CSV/JSON export.
 
 ---
 
@@ -78,6 +82,7 @@ This project bridges that gap by providing a structured permission model, an int
    Ensure all role mappings and logging mechanisms pass local validation checks:
    ```bash
    python3 -m unittest discover tests/
+   python -m unittest discover -s tests -p "test_*.py" -v
    ```
 
 4. **Launch Application**:
