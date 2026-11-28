@@ -47,6 +47,30 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         return json.loads(self.rfile.read(size).decode("utf-8"))
 
+    def do_HEAD(self):
+        route = self.path.split("?", 1)[0]
+        if route in ("/", "/styles.css", "/app.js", "/index.html"):
+            filename = "index.html" if route == "/" else os.path.basename(route)
+            filepath = os.path.join(FRONTEND_DIR, filename)
+            if not os.path.isfile(filepath):
+                self.send_response(404)
+                self.end_headers()
+                return
+            ext = os.path.splitext(filepath)[1].lower()
+            ctype = CONTENT_TYPES.get(ext, "application/octet-stream")
+            size = os.path.getsize(filepath)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+        elif route in ("/users", "/logs", "/verify-audit"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+        else:
+            self.send_response(404)
+            self.end_headers()
+
     def do_GET(self):
         route = self.path.split("?", 1)[0]
         if route == "/":
