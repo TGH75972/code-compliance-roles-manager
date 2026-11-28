@@ -2,7 +2,7 @@
   "roles": {
     "reviewer": {
       "name": "Reviewer",
-      "description": "Examines license findings and copyright notices",
+      "description": "Reviews license scan findings and adds comments",
       "permissions": [
         "read_findings",
         "examine_license",
@@ -11,7 +11,7 @@
     },
     "approver": {
       "name": "Approver",
-      "description": "Signs off on legal compliance clearance decisions",
+      "description": "Signs off clearances and approves compliance decisions",
       "permissions": [
         "read_findings",
         "examine_license",
@@ -22,7 +22,7 @@
     },
     "auditor": {
       "name": "Auditor",
-      "description": "Verifies historical compliance records and tracks access logs",
+      "description": "Inspects findings, audit logs, and compliance exports",
       "permissions": [
         "read_findings",
         "view_audit_log",

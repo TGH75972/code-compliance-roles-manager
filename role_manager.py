@@ -1,81 +1,199 @@
+import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
+
+
+INITIAL_HASH = "0" * 64
+
 
 class RolePermissionsManager:
-    def __init__(self, roles_path="data/roles_permissions.json", users_path="data/users.json"):
-        self.roles_path = roles_path
-        self.users_path = users_path
-        self.roles_data = self._load_json(self.roles_path).get("roles", {})
-        self.users_data = self._load_json(self.users_path).get("users", [])
-        
-        self.user_map = {u["user_id"]: u for u in self.users_data}
+    def __init__(
+        self,
+        roles_file="data/roles_permissions.json",
+        users_file="data/users.json",
+        log_file="data/audit_log.jsonl",
+    ):
+        self.roles_file = roles_file
+        self.users_file = users_file
+        self.log_file = log_file
+        self.roles = self._read_json(self.roles_file).get("roles", {})
+        self.users = self._read_json(self.users_file).get("users", [])
+        self.users_by_id = {person["user_id"]: person for person in self.users}
 
-    def _load_json(self, filepath):
-        if not os.path.exists(filepath):
-            raise FileNotFoundError(f"Configuration file not found: {filepath}")
-        with open(filepath, 'r') as f:
-            return json.load(f)
+    def _read_json(self, path):
+        if not os.path.exists(path):
+            raise FileNotFoundError(f"Missing file: {path}")
+        with open(path, "r", encoding="utf-8") as file:
+            raw = file.read().strip()
+            if not raw:
+                raise ValueError(f"Empty file: {path}")
+            return json.loads(raw)
 
-    def get_user_role(self, user_id):
-        user = self.user_map.get(user_id)
-        if not user:
-            return None, "User not found"
-        return user.get("role"), "Success"
+    def _write_users(self):
+        folder = os.path.dirname(self.users_file)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(self.users_file, "w", encoding="utf-8") as file:
+            json.dump({"users": self.users}, file, indent=2)
 
-    def get_role_permissions(self, role_name):
-        role = self.roles_data.get(role_name)
-        if not role:
-            return None, f"Role '{role_name}' does not exist"
-        return role.get("permissions", []), "Success"
+    def _make_hash(self, data):
+        text = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
-    def check_permission(self, user_id, permission_name):
-        role_name, status = self.get_user_role(user_id)
-        if not role_name:
-            return False, status
-        
-        permissions, status = self.get_role_permissions(role_name)
-        if permission_name in permissions:
-            return True, f"Permission granted under role '{role_name}'"
-        return False, f"Permission '{permission_name}' denied for role '{role_name}'"
+    def _last_hash(self):
+        items = self.get_logs()
+        if not items:
+            return INITIAL_HASH
+        return items[-1].get("entry_hash", INITIAL_HASH)
 
-    def assign_role(self, actor_id, target_user_id, new_role):
-        if new_role not in self.roles_data:
-            return False, f"Invalid role: '{new_role}'"
-            
-        target_user = self.user_map.get(target_user_id)
-        if not target_user:
-            return False, f"Target user '{target_user_id}' not found"
+    def _add_log(self, actor_id, target_user_id, old_role, new_role):
+        folder = os.path.dirname(self.log_file)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
 
-        old_role = target_user["role"]
-        target_user["role"] = new_role
-        
-        log_entry = {
+        prev_hash = self._last_hash()
+        entry = {
             "actor_id": actor_id,
             "target_user_id": target_user_id,
             "old_role": old_role,
             "new_role": new_role,
-            "timestamp": datetime.utcnow().isoformat() + "Z"
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "prev_hash": prev_hash,
         }
-        
-        return True, log_entry
+        entry["entry_hash"] = self._make_hash(entry)
 
+        prefix = ""
+        if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > 0:
+            with open(self.log_file, "rb") as check_file:
+                check_file.seek(-1, os.SEEK_END)
+                if check_file.read(1) != b"\n":
+                    prefix = "\n"
 
-if __name__ == "__main__":
-    manager = RolePermissionsManager()
-    
-    print("=== Milestone 1 Verification Demo ===")
-    user_id = "usr_001"
-    
-    role, _ = manager.get_user_role(user_id)
-    print(f"User '{user_id}' current role: {role}")
-    
-    allowed, msg = manager.check_permission(user_id, "read_findings")
-    print(f"Check 'read_findings': {allowed} ({msg})")
-    
-    allowed, msg = manager.check_permission(user_id, "sign_off_clearance")
-    print(f"Check 'sign_off_clearance': {allowed} ({msg})")
-    
-    success, log = manager.assign_role("admin_01", "usr_001", "approver")
-    print(f"Assign 'approver' status: {success}")
-    print(f"Audit Log Record Generated: {json.dumps(log, indent=2)}")
+        with open(self.log_file, "a", encoding="utf-8") as file:
+            file.write(prefix + json.dumps(entry) + "\n")
+
+        return entry
+
+    def get_logs(self):
+        if not os.path.exists(self.log_file):
+            return []
+        with open(self.log_file, "r", encoding="utf-8") as file:
+            raw = file.read().strip()
+        if not raw:
+            return []
+
+        decoder = json.JSONDecoder()
+        items = []
+        pos = 0
+        length = len(raw)
+
+        while pos < length:
+            while pos < length and raw[pos].isspace():
+                pos += 1
+            if pos >= length:
+                break
+            obj, next_pos = decoder.raw_decode(raw, pos)
+            items.append(obj)
+            pos = next_pos
+
+        return items
+
+    def check_chain(self):
+        items = self.get_logs()
+        expected_prev = INITIAL_HASH
+
+        for index, item in enumerate(items):
+            saved_hash = item.get("entry_hash")
+            prev_hash = item.get("prev_hash")
+
+            if prev_hash != expected_prev:
+                return False, f"Chain break at record {index}"
+
+            body = {key: val for key, val in item.items() if key != "entry_hash"}
+            if self._make_hash(body) != saved_hash:
+                return False, f"Hash mismatch at record {index}"
+
+            expected_prev = saved_hash
+
+        return True, f"Checked {len(items)} records"
+
+    def get_user_role(self, user_id):
+        person = self.users_by_id.get(user_id)
+        if not person:
+            return None, "User not found"
+        return person.get("role"), "Success"
+
+    def get_role_permissions(self, role_name):
+        role_info = self.roles.get(role_name)
+        if not role_info:
+            return None, f"Role '{role_name}' does not exist"
+        return role_info.get("permissions", []), "Success"
+
+    def check_permission(self, user_id, perm_name):
+        role_name, msg = self.get_user_role(user_id)
+        if not role_name:
+            return False, msg
+
+        perms, _ = self.get_role_permissions(role_name)
+        if perm_name in (perms or []):
+            return True, f"Allowed for role '{role_name}'"
+        return False, f"Denied for role '{role_name}'"
+
+    def _auditor_count(self):
+        return sum(1 for person in self.users if person.get("role") == "auditor")
+
+    def _can_change(self, target_user_id, new_role, auditors_left):
+        if new_role not in self.roles:
+            return False, f"Invalid role: '{new_role}'"
+        person = self.users_by_id.get(target_user_id)
+        if not person:
+            return False, f"User '{target_user_id}' not found"
+
+        if person.get("role") == "auditor" and new_role != "auditor":
+            if auditors_left - 1 < 1:
+                return False, "Cannot demote the last auditor"
+        return True, "Ok"
+
+    def assign_role(self, actor_id, target_user_id, new_role, save=True):
+        allowed, reason = self._can_change(target_user_id, new_role, self._auditor_count())
+        if not allowed:
+            return False, reason
+
+        person = self.users_by_id[target_user_id]
+        old_role = person["role"]
+        person["role"] = new_role
+
+        if save:
+            self._write_users()
+
+        return True, self._add_log(actor_id, target_user_id, old_role, new_role)
+
+    def bulk_assign(self, actor_id, updates):
+        if not updates:
+            return False, "No updates given"
+
+        current_roles = {person["user_id"]: person["role"] for person in self.users}
+        auditors_left = self._auditor_count()
+
+        for row in updates:
+            uid = row.get("user_id")
+            new_role = row.get("role")
+            allowed, reason = self._can_change(uid, new_role, auditors_left)
+            if not allowed:
+                return False, f"Rolled back: {reason}"
+            if current_roles[uid] == "auditor" and new_role != "auditor":
+                auditors_left -= 1
+            elif current_roles[uid] != "auditor" and new_role == "auditor":
+                auditors_left += 1
+
+        written = []
+        for row in updates:
+            uid = row["user_id"]
+            new_role = row["role"]
+            old_role = self.users_by_id[uid]["role"]
+            self.users_by_id[uid]["role"] = new_role
+            written.append(self._add_log(actor_id, uid, old_role, new_role))
+
+        self._write_users()
+        return True, written
