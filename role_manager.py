@@ -4,19 +4,20 @@ import os
 from datetime import datetime, timezone
 
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 INITIAL_HASH = "0" * 64
 
 
 class RolePermissionsManager:
     def __init__(
         self,
-        roles_file="data/roles_permissions.json",
-        users_file="data/users.json",
-        log_file="data/audit_log.jsonl",
+        roles_file=None,
+        users_file=None,
+        log_file=None,
     ):
-        self.roles_file = roles_file
-        self.users_file = users_file
-        self.log_file = log_file
+        self.roles_file = roles_file or os.path.join(BASE_DIR, "data", "roles_permissions.json")
+        self.users_file = users_file or os.path.join(BASE_DIR, "data", "users.json")
+        self.log_file = log_file or os.path.join(BASE_DIR, "data", "audit_log.jsonl")
         self.roles = self._read_json(self.roles_file).get("roles", {})
         self.users = self._read_json(self.users_file).get("users", [])
         self.users_by_id = {person["user_id"]: person for person in self.users}

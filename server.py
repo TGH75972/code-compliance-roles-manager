@@ -6,6 +6,7 @@ from role_manager import RolePermissionsManager
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
+DATA_DIR = os.path.join(BASE_DIR, "data")
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -88,12 +89,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "Not found"})
 
 
-def start_server(host="127.0.0.1", port=8080):
-    Handler.manager = RolePermissionsManager()
+def start_server(host="0.0.0.0", port=8080):
+    Handler.manager = RolePermissionsManager(
+        roles_file=os.path.join(DATA_DIR, "roles_permissions.json"),
+        users_file=os.path.join(DATA_DIR, "users.json"),
+        log_file=os.path.join(DATA_DIR, "audit_log.jsonl"),
+    )
     httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"Server running on http://{host}:{port}")
+    print(f"Server running on http://{host}:{port}", flush=True)
     httpd.serve_forever()
 
 
 if __name__ == "__main__":
-    start_server()
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "8080"))
+    start_server(host=host, port=port)
