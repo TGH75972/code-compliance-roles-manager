@@ -1,200 +1,223 @@
+import csv
 import hashlib
+import io
 import json
 import os
 from datetime import datetime, timezone
 
-
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-INITIAL_HASH = "0" * 64
+DATA_DIR = os.path.join(BASE_DIR, "data")
 
 
 class RolePermissionsManager:
-    def __init__(
-        self,
-        roles_file=None,
-        users_file=None,
-        log_file=None,
-    ):
-        self.roles_file = roles_file or os.path.join(BASE_DIR, "data", "roles_permissions.json")
-        self.users_file = users_file or os.path.join(BASE_DIR, "data", "users.json")
-        self.log_file = log_file or os.path.join(BASE_DIR, "data", "audit_log.jsonl")
-        self.roles = self._read_json(self.roles_file).get("roles", {})
-        self.users = self._read_json(self.users_file).get("users", [])
-        self.users_by_id = {person["user_id"]: person for person in self.users}
+    def __init__(self, roles_file=None, users_file=None, log_file=None):
+        self.roles_file = roles_file or os.path.join(DATA_DIR, "roles_permissions.json")
+        self.users_file = users_file or os.path.join(DATA_DIR, "users.json")
+        self.log_file = log_file or os.path.join(DATA_DIR, "audit_log.jsonl")
 
-    def _read_json(self, path):
+        raw_roles = self._load_json(self.roles_file, default={"roles": {}})
+        self.roles = raw_roles.get("roles", {}) if isinstance(raw_roles, dict) else {}
+
+        raw_users = self._load_json(self.users_file, default=[])
+        self.users_list = raw_users if isinstance(raw_users, list) else []
+        self.users_map = {u["user_id"]: u for u in self.users_list if "user_id" in u}
+
+    def _load_json(self, path, default):
         if not os.path.exists(path):
-            raise FileNotFoundError(f"Missing file: {path}")
-        with open(path, "r", encoding="utf-8") as file:
-            raw = file.read().strip()
-            if not raw:
-                raise ValueError(f"Empty file: {path}")
-            return json.loads(raw)
+            raise FileNotFoundError(f"Configuration file not found: {path}")
+        with open(path, "r", encoding="utf-8") as handle:
+            content = handle.read().strip()
+            if not content:
+                return default
+            return json.loads(content)
 
-    def _write_users(self):
-        folder = os.path.dirname(self.users_file)
-        if folder:
-            os.makedirs(folder, exist_ok=True)
-        with open(self.users_file, "w", encoding="utf-8") as file:
-            json.dump({"users": self.users}, file, indent=2)
+    def _save_users(self):
+        os.makedirs(os.path.dirname(os.path.abspath(self.users_file)), exist_ok=True)
+        with open(self.users_file, "w", encoding="utf-8") as handle:
+            json.dump(self.users_list, handle, indent=2)
 
-    def _make_hash(self, data):
-        text = json.dumps(data, sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    def _compute_hash(self, payload):
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
-    def _last_hash(self):
-        items = self.get_logs()
-        if not items:
-            return INITIAL_HASH
-        return items[-1].get("entry_hash", INITIAL_HASH)
+    def _add_log(self, actor_id, target_user_id, old_role, new_role, reason=""):
+        os.makedirs(os.path.dirname(os.path.abspath(self.log_file)), exist_ok=True)
+        existing_logs = self.get_logs()
+        prev_hash = existing_logs[-1]["entry_hash"] if existing_logs else "0" * 64
 
-    def _add_log(self, actor_id, target_user_id, old_role, new_role):
-        folder = os.path.dirname(self.log_file)
-        if folder:
-            os.makedirs(folder, exist_ok=True)
-
-        prev_hash = self._last_hash()
-        entry = {
+        base_record = {
             "actor_id": actor_id,
             "target_user_id": target_user_id,
             "old_role": old_role,
             "new_role": new_role,
+            "reason": reason,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "prev_hash": prev_hash,
         }
-        entry["entry_hash"] = self._make_hash(entry)
+        entry_hash = self._compute_hash(base_record)
+        full_record = dict(base_record, entry_hash=entry_hash)
 
-        prefix = ""
+        needs_leading_newline = False
         if os.path.exists(self.log_file) and os.path.getsize(self.log_file) > 0:
-            with open(self.log_file, "rb") as check_file:
-                check_file.seek(-1, os.SEEK_END)
-                if check_file.read(1) != b"\n":
-                    prefix = "\n"
+            with open(self.log_file, "rb") as bin_read:
+                bin_read.seek(-1, os.SEEK_END)
+                if bin_read.read(1) != b"\n":
+                    needs_leading_newline = True
 
-        with open(self.log_file, "a", encoding="utf-8") as file:
-            file.write(prefix + json.dumps(entry) + "\n")
+        with open(self.log_file, "a", encoding="utf-8") as handle:
+            if needs_leading_newline:
+                handle.write("\n")
+            handle.write(json.dumps(full_record) + "\n")
 
-        return entry
+        return full_record
 
     def get_logs(self):
         if not os.path.exists(self.log_file):
             return []
-        with open(self.log_file, "r", encoding="utf-8") as file:
-            raw = file.read().strip()
-        if not raw:
-            return []
+        with open(self.log_file, "r", encoding="utf-8") as handle:
+            text = handle.read()
 
         decoder = json.JSONDecoder()
-        items = []
-        pos = 0
-        length = len(raw)
-
-        while pos < length:
-            while pos < length and raw[pos].isspace():
-                pos += 1
-            if pos >= length:
+        records = []
+        idx = 0
+        length = len(text)
+        while idx < length:
+            while idx < length and text[idx].isspace():
+                idx += 1
+            if idx >= length:
                 break
-            obj, next_pos = decoder.raw_decode(raw, pos)
-            items.append(obj)
-            pos = next_pos
+            obj, next_idx = decoder.raw_decode(text, idx)
+            records.append(obj)
+            idx = next_idx
+        return records
 
-        return items
+    def verify_audit_chain(self):
+        records = self.get_logs()
+        expected_prev = "0" * 64
+        for index, rec in enumerate(records):
+            if rec.get("prev_hash") != expected_prev:
+                return False, f"Chain break at record {index}: prev_hash mismatch"
+            recorded_hash = rec.get("entry_hash")
+            unsigned = {k: v for k, v in rec.items() if k != "entry_hash"}
+            if self._compute_hash(unsigned) != recorded_hash:
+                return False, f"Tamper detected at record {index}: entry_hash mismatch"
+            expected_prev = recorded_hash
+        return True, f"Verified {len(records)} audit record(s)"
 
-    def check_chain(self):
-        items = self.get_logs()
-        expected_prev = INITIAL_HASH
-
-        for index, item in enumerate(items):
-            saved_hash = item.get("entry_hash")
-            prev_hash = item.get("prev_hash")
-
-            if prev_hash != expected_prev:
-                return False, f"Chain break at record {index}"
-
-            body = {key: val for key, val in item.items() if key != "entry_hash"}
-            if self._make_hash(body) != saved_hash:
-                return False, f"Hash mismatch at record {index}"
-
-            expected_prev = saved_hash
-
-        return True, f"Checked {len(items)} records"
+    def get_users(self):
+        enriched = []
+        for u in self.users_list:
+            role_key = u.get("role", "")
+            perms = self.get_role_permissions(role_key)
+            enriched.append({
+                "user_id": u["user_id"],
+                "username": u["username"],
+                "email": u["email"],
+                "role": role_key,
+                "permissions": perms,
+            })
+        return enriched
 
     def get_user_role(self, user_id):
-        person = self.users_by_id.get(user_id)
-        if not person:
-            return None, "User not found"
-        return person.get("role"), "Success"
+        user = self.users_map.get(user_id)
+        if not user:
+            return None
+        return user.get("role")
 
     def get_role_permissions(self, role_name):
-        role_info = self.roles.get(role_name)
-        if not role_info:
-            return None, f"Role '{role_name}' does not exist"
-        return role_info.get("permissions", []), "Success"
+        role_obj = self.roles.get(role_name)
+        if not role_obj:
+            return []
+        return list(role_obj.get("permissions", []))
 
-    def check_permission(self, user_id, perm_name):
-        role_name, msg = self.get_user_role(user_id)
-        if not role_name:
-            return False, msg
+    def check_permission(self, user_id, permission):
+        user = self.users_map.get(user_id)
+        if not user:
+            return False, f"Unknown user: {user_id}"
+        role_name = user.get("role")
+        perms = self.get_role_permissions(role_name)
+        if permission in perms:
+            return True, f"Allowed: {user_id} ({role_name}) has '{permission}'"
+        return False, f"Denied: {user_id} ({role_name}) lacks '{permission}'"
 
-        perms, _ = self.get_role_permissions(role_name)
-        if perm_name in (perms or []):
-            return True, f"Allowed for role '{role_name}'"
-        return False, f"Denied for role '{role_name}'"
+    def _count_auditors(self):
+        return sum(1 for u in self.users_list if u.get("role") == "auditor")
 
-    def _auditor_count(self):
-        return sum(1 for person in self.users if person.get("role") == "auditor")
-
-    def _can_change(self, target_user_id, new_role, auditors_left):
+    def assign_role(self, actor_id, target_user_id, new_role, reason=""):
         if new_role not in self.roles:
             return False, f"Invalid role: '{new_role}'"
-        person = self.users_by_id.get(target_user_id)
-        if not person:
-            return False, f"User '{target_user_id}' not found"
+        target = self.users_map.get(target_user_id)
+        if not target:
+            return False, f"Target user not found: '{target_user_id}'"
 
-        if person.get("role") == "auditor" and new_role != "auditor":
-            if auditors_left - 1 < 1:
-                return False, "Cannot demote the last auditor"
-        return True, "Ok"
+        old_role = target.get("role")
+        if old_role == new_role:
+            return False, f"User '{target_user_id}' already holds role '{new_role}'"
 
-    def assign_role(self, actor_id, target_user_id, new_role, save=True):
-        allowed, reason = self._can_change(target_user_id, new_role, self._auditor_count())
-        if not allowed:
-            return False, reason
+        if old_role == "auditor" and new_role != "auditor" and self._count_auditors() <= 1:
+            return False, "Security violation: cannot demote the last active auditor"
 
-        person = self.users_by_id[target_user_id]
-        old_role = person["role"]
-        person["role"] = new_role
+        target["role"] = new_role
+        self._save_users()
+        entry = self._add_log(actor_id, target_user_id, old_role, new_role, reason=reason)
+        return True, entry
 
-        if save:
-            self._write_users()
+    def bulk_assign_roles(self, actor_id, assignments, reason="Bulk role update"):
+        if not isinstance(assignments, list) or not assignments:
+            return False, "Assignments list must be a non-empty array"
 
-        return True, self._add_log(actor_id, target_user_id, old_role, new_role)
+        simulated_roles = {u["user_id"]: u.get("role") for u in self.users_list}
+        seen_targets = set()
 
-    def bulk_assign(self, actor_id, updates):
-        if not updates:
-            return False, "No updates given"
+        for item in assignments:
+            uid = item.get("user_id")
+            new_role = item.get("new_role")
+            if uid in seen_targets:
+                return False, f"Duplicate user in batch: '{uid}'"
+            seen_targets.add(uid)
+            if uid not in self.users_map:
+                return False, f"Target user not found: '{uid}'"
+            if new_role not in self.roles:
+                return False, f"Invalid role: '{new_role}'"
+            if simulated_roles[uid] == new_role:
+                return False, f"User '{uid}' already holds role '{new_role}'"
+            simulated_roles[uid] = new_role
 
-        current_roles = {person["user_id"]: person["role"] for person in self.users}
-        auditors_left = self._auditor_count()
+        if sum(1 for r in simulated_roles.values() if r == "auditor") < 1:
+            return False, "Security violation: batch leaves zero active auditors"
 
-        for row in updates:
-            uid = row.get("user_id")
-            new_role = row.get("role")
-            allowed, reason = self._can_change(uid, new_role, auditors_left)
-            if not allowed:
-                return False, f"Rolled back: {reason}"
-            if current_roles[uid] == "auditor" and new_role != "auditor":
-                auditors_left -= 1
-            elif current_roles[uid] != "auditor" and new_role == "auditor":
-                auditors_left += 1
+        created_entries = []
+        for item in assignments:
+            uid = item["user_id"]
+            new_role = item["new_role"]
+            target = self.users_map[uid]
+            old_role = target["role"]
+            target["role"] = new_role
+            entry = self._add_log(actor_id, uid, old_role, new_role, reason=reason)
+            created_entries.append(entry)
 
-        written = []
-        for row in updates:
-            uid = row["user_id"]
-            new_role = row["role"]
-            old_role = self.users_by_id[uid]["role"]
-            self.users_by_id[uid]["role"] = new_role
-            written.append(self._add_log(actor_id, uid, old_role, new_role))
+        self._save_users()
+        return True, created_entries
 
-        self._write_users()
-        return True, written
+    def export_role_report_csv(self):
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow([
+            "User_ID",
+            "Username",
+            "Email",
+            "Assigned_Role",
+            "Permissions_List",
+            "Export_Timestamp_UTC",
+        ])
+        exported_at = datetime.now(timezone.utc).isoformat()
+        for u in self.get_users():
+            writer.writerow([
+                u["user_id"],
+                u["username"],
+                u["email"],
+                u["role"],
+                ";".join(u["permissions"]),
+                exported_at,
+            ])
+        return output.getvalue()

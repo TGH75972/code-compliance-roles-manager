@@ -3,61 +3,105 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Role and Permissions Manager</title>
-  <link rel="stylesheet" href="styles.css" />
+  <title>Role &amp; Permissions Manager — Code Compliance</title>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <h1>Role and Permissions Manager</h1>
-    <span id="chain-badge" class="badge badge-pending">Audit Chain: Checking</span>
+    <div>
+      <h1>Role &amp; Permissions Manager</h1>
+      <p class="subtitle">FOSSology-Aligned RBAC &amp; SHA-256 Tamper-Evident Audit Engine</p>
+    </div>
+    <div id="audit-chain-badge" class="chain-badge">Checking Audit Chain...</div>
   </header>
 
   <main class="container">
+    <div id="status-banner" class="banner hidden" role="alert"></div>
+
     <section class="card">
-      <h2>User Roles and Bulk Assignment</h2>
-      <div class="toolbar">
-        <select id="bulk-role-select">
-          <option value="">Select Role</option>
-          <option value="reviewer">Reviewer</option>
-          <option value="approver">Approver</option>
-          <option value="auditor">Auditor</option>
-        </select>
-        <button id="bulk-apply-btn" type="button">Apply Bulk Role</button>
-        <button id="export-csv-btn" type="button">Export CSV</button>
-        <button id="export-json-btn" type="button">Export JSON</button>
+      <div class="card-header">
+        <h2>Active Users &amp; Effective Permissions</h2>
+        <div class="actions">
+          <button id="export-csv-btn" class="btn btn-secondary" type="button">Export CSV</button>
+          <button id="export-json-btn" class="btn btn-secondary" type="button">Export JSON</button>
+        </div>
       </div>
-      <div id="status-banner" class="banner hidden"></div>
-      <table id="users-table">
-        <thead>
-          <tr>
-            <th>Select</th>
-            <th>User ID</th>
-            <th>Username</th>
-            <th>Role</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+
+      <div class="table-wrap">
+        <table aria-label="Active Users and Roles">
+          <thead>
+            <tr>
+              <th><input type="checkbox" id="select-all-users" aria-label="Select all users" /></th>
+              <th>User ID</th>
+              <th>Username</th>
+              <th>Email</th>
+              <th>Current Role</th>
+              <th>Effective Permissions</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody"></tbody>
+        </table>
+      </div>
     </section>
 
     <section class="card">
-      <h2>Audit Log Viewer</h2>
-      <table id="logs-table">
-        <thead>
-          <tr>
-            <th>Timestamp</th>
-            <th>Actor</th>
-            <th>Target User</th>
-            <th>Old Role</th>
-            <th>New Role</th>
-            <th>Entry Hash</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+      <h2>Role Assignment Control Panel</h2>
+      <form id="assign-form" class="assign-grid">
+        <div class="field">
+          <label for="target-user-select">Target User (or check multiple rows above)</label>
+          <select id="target-user-select" name="user_id">
+            <option value="">-- Select a user --</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="new-role-select">Assign Role</label>
+          <select id="new-role-select" name="new_role">
+            <option value="">-- Select a role --</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="reason-input">Change Justification</label>
+          <input id="reason-input" type="text" placeholder="e.g., Legal clearance onboarding" />
+        </div>
+        <div class="field field-submit">
+          <button id="assign-submit-btn" class="btn btn-primary" type="submit">Apply Role Update</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <h2>Audit Log Viewer (Newest First)</h2>
+        <div class="filters">
+          <input id="filter-user" type="text" placeholder="Filter by User ID..." aria-label="Filter by User ID" />
+          <select id="filter-role" aria-label="Filter by Role">
+            <option value="">All Roles</option>
+            <option value="reviewer">Reviewer</option>
+            <option value="approver">Approver</option>
+            <option value="auditor">Auditor</option>
+          </select>
+          <input id="filter-date" type="text" placeholder="Date (YYYY-MM-DD)..." aria-label="Filter by Date" />
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table aria-label="Audit Log Records">
+          <thead>
+            <tr>
+              <th>Timestamp (UTC)</th>
+              <th>Actor</th>
+              <th>Target User</th>
+              <th>Transition</th>
+              <th>Reason</th>
+              <th>Entry SHA-256</th>
+            </tr>
+          </thead>
+          <tbody id="logs-tbody"></tbody>
+        </table>
+      </div>
     </section>
   </main>
 
-  <script src="app.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

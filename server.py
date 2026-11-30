@@ -1,130 +1,163 @@
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from role_manager import RolePermissionsManager
+from urllib.parse import urlparse
 
+from role_manager import BASE_DIR, DATA_DIR, RolePermissionsManager
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
-DATA_DIR = os.path.join(BASE_DIR, "data")
 
 CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "application/javascript; charset=utf-8",
     ".json": "application/json; charset=utf-8",
+    ".csv": "text/csv; charset=utf-8",
 }
 
 
-class Handler(BaseHTTPRequestHandler):
-    manager = None
+def create_handler(manager):
+    class ComplianceRequestHandler(BaseHTTPRequestHandler):
+        def _send_bytes(self, status_code, body_bytes, content_type, head_only=False, extra_headers=None):
+            self.send_response(status_code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body_bytes)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, HEAD, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(body_bytes)
 
-    def _send(self, code, data):
-        raw = json.dumps(data).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        def _send_json(self, status_code, payload, head_only=False):
+            body = json.dumps(payload, indent=2).encode("utf-8")
+            self._send_bytes(status_code, body, "application/json; charset=utf-8", head_only=head_only)
 
-    def _send_file(self, filepath):
-        if not os.path.isfile(filepath):
-            self._send(404, {"error": "Not found"})
-            return
-        ext = os.path.splitext(filepath)[1].lower()
-        ctype = CONTENT_TYPES.get(ext, "application/octet-stream")
-        with open(filepath, "rb") as f:
-            raw = f.read()
-        self.send_response(200)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        def _read_json_body(self):
+            content_length_raw = self.headers.get("Content-Length", "0")
+            try:
+                content_length = int(content_length_raw)
+            except ValueError:
+                return None, "Invalid Content-Length header"
 
-    def _read_body(self):
-        size = int(self.headers.get("Content-Length", 0))
-        if size == 0:
-            return {}
-        return json.loads(self.rfile.read(size).decode("utf-8"))
+            if content_length <= 0:
+                return None, "Empty request body"
 
-    def do_HEAD(self):
-        route = self.path.split("?", 1)[0]
-        if route in ("/", "/styles.css", "/app.js", "/index.html"):
-            filename = "index.html" if route == "/" else os.path.basename(route)
-            filepath = os.path.join(FRONTEND_DIR, filename)
-            if not os.path.isfile(filepath):
-                self.send_response(404)
-                self.end_headers()
+            raw = self.rfile.read(content_length)
+            if not raw.strip():
+                return None, "Empty JSON payload"
+
+            try:
+                return json.loads(raw.decode("utf-8")), None
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                return None, f"Malformed JSON payload: {exc}"
+
+        def _serve_static(self, rel_path, head_only=False):
+            if rel_path in ("", "/"):
+                rel_path = "/index.html"
+            safe_rel = os.path.normpath(rel_path.lstrip("/"))
+            if safe_rel.startswith(".."):
+                self._send_json(404, {"error": "Not found"}, head_only=head_only)
                 return
-            ext = os.path.splitext(filepath)[1].lower()
+
+            full_path = os.path.join(FRONTEND_DIR, safe_rel)
+            if not os.path.isfile(full_path):
+                self._send_json(404, {"error": f"Endpoint or asset not found: {rel_path}"}, head_only=head_only)
+                return
+
+            ext = os.path.splitext(full_path)[1].lower()
             ctype = CONTENT_TYPES.get(ext, "application/octet-stream")
-            size = os.path.getsize(filepath)
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(size))
-            self.end_headers()
-        elif route in ("/users", "/logs", "/verify-audit"):
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-        else:
-            self.send_response(404)
-            self.end_headers()
+            with open(full_path, "rb") as handle:
+                data = handle.read()
+            self._send_bytes(200, data, ctype, head_only=head_only)
 
-    def do_GET(self):
-        route = self.path.split("?", 1)[0]
-        if route == "/":
-            self._send_file(os.path.join(FRONTEND_DIR, "index.html"))
-        elif route in ("/styles.css", "/app.js", "/index.html"):
-            safe_name = os.path.basename(route)
-            self._send_file(os.path.join(FRONTEND_DIR, safe_name))
-        elif route == "/users":
-            self._send(200, {"users": self.manager.users})
-        elif route == "/logs":
-            self._send(200, {"logs": self.manager.get_logs()})
-        elif route == "/verify-audit":
-            ok, info = self.manager.check_chain()
-            self._send(200 if ok else 409, {"valid": ok, "detail": info})
-        else:
-            self._send(404, {"error": "Not found"})
+        def _route_read(self, head_only=False):
+            path = urlparse(self.path).path
+            if path == "/health":
+                self._send_json(200, {"status": "ok"}, head_only=head_only)
+            elif path == "/users":
+                self._send_json(200, {"users": manager.get_users()}, head_only=head_only)
+            elif path == "/roles":
+                self._send_json(200, {"roles": manager.roles}, head_only=head_only)
+            elif path == "/logs":
+                self._send_json(200, {"logs": manager.get_logs()}, head_only=head_only)
+            elif path == "/verify-audit":
+                valid, message = manager.verify_audit_chain()
+                code = 200 if valid else 409
+                self._send_json(code, {"valid": valid, "message": message}, head_only=head_only)
+            elif path == "/export-report":
+                csv_text = manager.export_role_report_csv().encode("utf-8")
+                self._send_bytes(
+                    200,
+                    csv_text,
+                    "text/csv; charset=utf-8",
+                    head_only=head_only,
+                    extra_headers={"Content-Disposition": 'attachment; filename="roles_snapshot.csv"'},
+                )
+            else:
+                self._serve_static(path, head_only=head_only)
 
-    def do_POST(self):
-        route = self.path.split("?", 1)[0]
-        try:
-            body = self._read_body()
-        except json.JSONDecodeError:
-            self._send(400, {"error": "Bad JSON"})
+        def do_OPTIONS(self):
+            self._send_bytes(200, b"", "text/plain; charset=utf-8", head_only=True)
+
+        def do_HEAD(self):
+            self._route_read(head_only=True)
+
+        def do_GET(self):
+            self._route_read(head_only=False)
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            payload, err = self._read_json_body()
+            if err:
+                self._send_json(400, {"error": err})
+                return
+
+            if path == "/assign-role":
+                actor_id = payload.get("actor_id", "admin_ui")
+                user_id = payload.get("user_id", "")
+                new_role = payload.get("new_role", "")
+                reason = payload.get("reason", "Assigned via web UI")
+                ok, result = manager.assign_role(actor_id, user_id, new_role, reason=reason)
+                if not ok:
+                    self._send_json(400, {"error": result})
+                    return
+                self._send_json(200, {"message": "Role updated", "log_entry": result})
+
+            elif path == "/bulk-assign":
+                actor_id = payload.get("actor_id", "admin_ui")
+                assignments = payload.get("assignments")
+                reason = payload.get("reason", "Bulk assigned via web UI")
+                ok, result = manager.bulk_assign_roles(actor_id, assignments, reason=reason)
+                if not ok:
+                    self._send_json(400, {"error": result})
+                    return
+                self._send_json(200, {"message": "Bulk roles updated", "log_entries": result})
+
+            else:
+                self._send_json(404, {"error": f"Unknown POST endpoint: {path}"})
+
+        def log_message(self, format, *args):
             return
 
-        if route == "/assign-role":
-            ok, out = self.manager.assign_role(
-                body.get("actor_id", "admin_ui"),
-                body.get("target_user_id", ""),
-                body.get("new_role", ""),
-            )
-            self._send(200 if ok else 400, {"success": ok, "result": out})
-        elif route == "/bulk-assign":
-            ok, out = self.manager.bulk_assign(
-                body.get("actor_id", "admin_ui"),
-                body.get("updates", []),
-            )
-            self._send(200 if ok else 400, {"success": ok, "result": out})
-        else:
-            self._send(404, {"error": "Not found"})
+    return ComplianceRequestHandler
 
 
-def start_server(host="0.0.0.0", port=8080):
-    Handler.manager = RolePermissionsManager(
+def start_server(host=None, port=None, manager=None):
+    bind_host = host or os.environ.get("HOST", "127.0.0.1")
+    bind_port = int(port if port is not None else os.environ.get("PORT", "8080"))
+    mgr = manager or RolePermissionsManager(
         roles_file=os.path.join(DATA_DIR, "roles_permissions.json"),
         users_file=os.path.join(DATA_DIR, "users.json"),
         log_file=os.path.join(DATA_DIR, "audit_log.jsonl"),
     )
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"Server running on http://{host}:{port}", flush=True)
-    httpd.serve_forever()
+    server = ThreadingHTTPServer((bind_host, bind_port), create_handler(mgr))
+    print(f"Compliance Role & Permissions Manager running on http://{bind_host}:{bind_port}")
+    server.serve_forever()
 
 
 if __name__ == "__main__":
-    host = os.environ.get("HOST", "0.0.0.0")
-    port = int(os.environ.get("PORT", "8080"))
-    start_server(host=host, port=port)
+    start_server()
